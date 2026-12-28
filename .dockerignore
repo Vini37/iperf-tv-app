@@ -1,0 +1,12 @@
+.git
+.gitignore
+.idea
+*.iml
+build
+app/build
+.gradle
+local.properties
+*.apk
+*.aab
+README.md
+.DS_Store

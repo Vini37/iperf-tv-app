@@ -1,0 +1,24 @@
+# Build
+build/
+app/build/
+.gradle/
+*.apk
+*.aab
+
+# IDE
+.idea/
+*.iml
+local.properties
+
+# Secrets
+keystore.jks
+*.jks
+*.keystore
+keystore.properties
+
+# Assets (iperf3 собирается в Docker)
+app/src/main/assets/
+
+# OS
+.DS_Store
+Thumbs.db
