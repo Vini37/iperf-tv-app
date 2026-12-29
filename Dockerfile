@@ -54,8 +54,8 @@ RUN sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
 WORKDIR /project
 
-# Копируем собранные бинарники в assets
-COPY --from=iperf-builder /output/ ./app/src/main/assets/
+# Копируем собранные бинарники как нативные библиотеки (jniLibs)
+COPY --from=iperf-builder /output/jniLibs/ ./app/src/main/jniLibs/
 
 # Копируем исходный код приложения
 COPY . .
