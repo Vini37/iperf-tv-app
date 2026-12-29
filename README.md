@@ -54,7 +54,7 @@ Release-сборка подписывается вашим собственны�
 
 | Файл | Где лежит | Назначение |
 |---|---|---|
-| `keystore.jks` | `app/keystore.jks` | Хранилище ключей (приватный ключ + сертификат) |
+| `keystore.jks` | `keystore.jks` | Хранилище ключей (приватный ключ + сертификат) |
 | `keystore.properties` | корень проекта (`keystore.properties`) | Пароли и алиас, которые Gradle читает при сборке |
 
 ### 1. Генерация keystore
@@ -168,26 +168,24 @@ adb install -r iperf-tv.apk
 ```
 ├── Dockerfile                 # многостадийная сборка: iperf3 + APK
 ├── build_iperf.sh             # кросс-компиляция iperf3 под Android ABI
+├── keystore.jks               # ключ подписи (локально, .gitignore)
+├── keystore.properties        # пароли и алиас подписи (локально, .gitignore)
 ├── .dockerignore
-├── .gitignore                 # исключает ключи и артефакты сборки
-├── README.md
-├── gradlew, gradle/           # Gradle wrapper 8.2
+├── .gitignore
+├── gradlew, gradle/           # Gradle Wrapper (обязательно коммитить в репо)
 ├── settings.gradle
 ├── build.gradle
-├── gradle.properties
-├── keystore.properties        # ЛОКАЛЬНО, не в репозитории (.gitignore)
+├── README.md
 └── app/
-    ├── build.gradle           # applicationId, signingConfig
-    ├── keystore.jks           # ЛОКАЛЬНО, не в репозитории (.gitignore)
+    ├── build.gradle           # applicationId, signingConfig (/root/keystore.jks)
     └── src/main/
         ├── AndroidManifest.xml
-        ├── assets/            # создаётся при сборке в Docker (iperf3 под ABI)
         ├── java/ru/vini37/iperftv/
-        │   ├── MainActivity.kt    # UI на Compose, логика экрана
-        │   └── IperfRunner.kt     # запуск бинарника, PID, остановка
+        │   ├── MainActivity.kt
+        │   └── IperfRunner.kt
         └── res/
-            ├── mipmap-*/ic_launcher.png   # иконки (48/72/96/144/192 px)
-            ├── mipmap-*/banner.png        # баннер Android TV (320×180 dp)
+            ├── mipmap-*/ic_launcher.png
+            ├── mipmap-*/banner.png
             └── values/
                 ├── strings.xml
                 └── themes.xml
