@@ -168,16 +168,16 @@ adb install -r iperf-tv.apk
 ```
 ├── Dockerfile                 # многостадийная сборка: iperf3 + APK
 ├── build_iperf.sh             # кросс-компиляция iperf3 под Android ABI
-├── keystore.jks               # ключ подписи (локально, .gitignore)
-├── keystore.properties        # пароли и алиас подписи (локально, .gitignore)
+├── keystore.jks               # ключ подписи
+├── keystore.properties        # пароли и алиас подписи
 ├── .dockerignore
 ├── .gitignore
-├── gradlew, gradle/           # Gradle Wrapper (обязательно коммитить в репо)
+├── gradlew, gradle/           # Gradle Wrapper
 ├── settings.gradle
 ├── build.gradle
 ├── README.md
 └── app/
-    ├── build.gradle           # applicationId, signingConfig (/root/keystore.jks)
+    ├── build.gradle           # applicationId, signingConfig
     └── src/main/
         ├── AndroidManifest.xml
         ├── java/ru/vini37/iperftv/
