@@ -6,56 +6,38 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.BufferedReader
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
 
 /**
  * Обёртка над нативным бинарником iperf3:
- *  - распаковывает его из assets в filesDir и выдаёт права на запуск;
+ *  - бинарник лежит в APK как нативная библиотека (jniLibs/<abi>/libiperf3.so),
+ *    поэтому Android сам распаковывает его при установке в nativeLibraryDir
+ *    с системным SELinux-контекстом — это обходит запрет на создание сокетов,
+ *    с которым падают бинарники, вручную скопированные в filesDir на некоторых
+ *    прошивках Android TV (Permission denied / Bad file descriptor);
  *  - запускает команду и читает вывод в фоновом потоке;
  *  - следит за процессом и умеет убивать его (STOP / осиротевший процесс).
  */
 object IperfRunner {
 
-    // Увеличиваем это число, когда заменяем бинарник в assets на другую версию —
-    // тогда старая копия в filesDir будет перезаписана.
-    private const val ASSET_VERSION = 1
     private const val PREFS_NAME = "IperfBinary"
-    private const val KEY_VERSION = "version"
     private const val KEY_LAST_PID = "last_pid"
 
     @Volatile
     private var currentProcess: Process? = null
 
-    /** Распаковывает iperf3 под текущую ABI и возвращает полный путь к нему. */
+    /**
+     * Возвращает путь к нативной библиотеке libiperf3.so, которую Android
+     * сам распаковал при установке APK (nativeLibraryDir). Копировать файл
+     * и выставлять права вручную больше не нужно — это делает система.
+     */
     fun setupBinary(context: Context): String {
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        val assetPath = when {
-            abi.contains("arm64") -> "aarch64-linux-android/iperf3"
-            abi.contains("armeabi") || abi.contains("arm") -> "armv7a-linux-androideabi/iperf3"
-            abi.contains("x86_64") -> "x86_64-linux-android/iperf3"
-            abi.contains("x86") -> "i686-linux-android/iperf3"
-            else -> "aarch64-linux-android/iperf3"
+        val path = File(context.applicationInfo.nativeLibraryDir, "libiperf3.so")
+        if (!path.exists()) {
+            android.util.Log.e("IperfRunner", "libiperf3.so not found at ${path.absolutePath}")
         }
-
-        val file = File(context.filesDir, "iperf3")
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val needCopy = !file.exists() || file.length() == 0L ||
-                prefs.getInt(KEY_VERSION, 0) != ASSET_VERSION
-
-        if (needCopy) {
-            try {
-                context.assets.open(assetPath).use { input ->
-                    FileOutputStream(file).use { output -> input.copyTo(output) }
-                }
-                file.setExecutable(true, false)
-                prefs.edit().putInt(KEY_VERSION, ASSET_VERSION).apply()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-        return file.absolutePath
+        return path.absolutePath
     }
 
     /** Запущен ли сейчас процесс iperf3. */
@@ -110,9 +92,25 @@ object IperfRunner {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         return try {
-            val process = ProcessBuilder(args)
+            val processBuilder = ProcessBuilder(args)
                 .redirectErrorStream(true)
-                .start()
+
+            // iperf3 жёстко использует "/tmp/iperf3.XXXXXX" (mkstemp) для
+            // временного файла при создании нового потока (test stream).
+            // На Android каталога /tmp не существует, из-за чего падает
+            // с ошибками "unable to create a new stream: No such file or
+            // directory / Permission denied / Bad file descriptor" —
+            // именно это и происходило на некоторых приставках.
+            // iperf3 проверяет переменные окружения TMPDIR/TEMP/TMP и
+            // использует их вместо /tmp, если они заданы — перенаправляем
+            // на cacheDir приложения, он гарантированно доступен на запись.
+            val tmpDir = context.cacheDir.absolutePath
+            val env = processBuilder.environment()
+            env["TMPDIR"] = tmpDir
+            env["TEMP"] = tmpDir
+            env["TMP"] = tmpDir
+
+            val process = processBuilder.start()
 
             currentProcess = process
             // Сохраняем PID — по нему потом найдём и убьём осиротевший процесс
