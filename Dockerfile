@@ -37,7 +37,7 @@ FROM eclipse-temurin:17-jdk-jammy AS apk-builder
 RUN apt-get update && apt-get install -y wget unzip && rm -rf /var/lib/apt/lists/*
 
 # Копируем keystore и keystore.properties
-COPY keystore.jks /root/keystore.jks
+COPY app/keystore.jks /project/app/keystore.jks
 COPY keystore.properties /project/keystore.properties
 
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
