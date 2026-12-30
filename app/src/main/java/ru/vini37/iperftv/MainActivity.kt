@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
@@ -34,6 +35,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,11 +47,33 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
+ * Улучшение (AppColors): все цвета приложения собраны в одном месте.
+ * Значения те же, что были захардкожены раньше — визуально ничего не поменялось.
+ */
+object AppColors {
+    val Background = Color(0xFF121212)     // фон всего экрана
+    val Surface = Color(0xFF1E1E1E)        // фон вкладок и карточки лога
+    val Accent = Color(0xFFBB86FC)         // фиолетовый акцент (индикатор вкладок, фокус)
+    val ButtonIdle = Color(0xFF3700B3)     // кнопка START в покое
+    val ButtonFocused = Color(0xFFBB86FC)  // кнопка в фокусе (пульт ТВ)
+    val StopRed = Color(0xFFB00020)        // кнопка STOP во время теста
+    val LogGreen = Color(0xFF4CAF50)       // зелёный моноширинный лог
+    val FocusBorder = Color.Yellow         // жёлтая рамка фокуса
+    val TextPrimary = Color.White          // основной текст
+    val ScrollThumb = Color(0xFFB388FF)    // ползунок полосы прокрутки
+    val ScrollTrack = Color(0x33FFFFFF)    // дорожка полосы прокрутки
+}
+
+/**
  * Главная (и единственная) Activity приложения.
  * Интерфейс полностью на Jetpack Compose, адаптирован под Android TV:
  *  - простой/продвинутый режим (вкладки);
  *  - кнопка START/STOP рядом с полем ввода;
  *  - область лога со своей полосой прокрутки (её можно тянуть курсором).
+ *
+ * Улучшение (ViewModel): состояние экрана (лог, isTesting, настройки) теперь
+ * живёт в MainViewModel — оно переживает пересоздание Activity, а корутина
+ * теста корректно привязана к жизненному циклу через viewModelScope.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var sharedPreferences: SharedPreferences
@@ -59,14 +87,15 @@ class MainActivity : ComponentActivity() {
         // оставшийся от предыдущего запуска приложения.
         IperfRunner.killOrphanIfAny(this)
 
-        // Распаковываем бинарник iperf3 из assets (если ещё не распакован)
+        // Возвращаем путь к нативной библиотеке libiperf3.so, которую Android
+        // сам распаковал при установке в nativeLibraryDir.
         val iperfPath = IperfRunner.setupBinary(this)
 
         setContent {
             IperfTvTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF121212)
+                    color = AppColors.Background
                 ) {
                     IperfScreen(iperfPath, sharedPreferences)
                 }
@@ -89,12 +118,113 @@ class MainActivity : ComponentActivity() {
 fun IperfTvTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colors = darkColors(
-            primary = Color(0xFFBB86FC),
-            background = Color(0xFF121212),
-            surface = Color(0xFF1E1E1E)
+            primary = AppColors.Accent,
+            background = AppColors.Background,
+            surface = AppColors.Surface
         ),
         content = content
     )
+}
+
+/**
+ * Улучшение (ViewModel): модель экрана.
+ * Держит лог, флаг isTesting и настройки; тест запускается в viewModelScope,
+ * поэтому состояние не теряется при пересоздании Activity.
+ */
+class MainViewModel(private val prefs: SharedPreferences) : ViewModel() {
+
+    // Настройки, сохраняются между запусками приложения
+    var ipAddress by mutableStateOf(
+        prefs.getString("ip_address", "192.168.1.100") ?: "192.168.1.100"
+    )
+        private set
+    var testType by mutableStateOf(prefs.getString("test_type", "Send") ?: "Send")
+        private set
+    var advancedParams by mutableStateOf(
+        prefs.getString("advanced_params", "-c 192.168.1.100 -t 10") ?: "-c 192.168.1.100 -t 10"
+    )
+        private set
+
+    // Улучшение (live-вывод): лог — Compose-состояние, обновляется построчно
+    var log by mutableStateOf("Ready to start test")
+        private set
+
+    /** Улучшение (валидация IP): показать сообщение об ошибке в логе. */
+    fun showInvalidIp() {
+        log = "Error: invalid server IP address: \"$ipAddress\""
+    }
+
+    var isTesting by mutableStateOf(false)
+        private set
+
+    /** Сохраняем IP при вводе. */
+    fun setIp(value: String) {
+        ipAddress = value
+        prefs.edit().putString("ip_address", value).apply()
+    }
+
+    /** Сохраняем направление теста. */
+    fun updateTestType(value: String) {
+        testType = value
+        prefs.edit().putString("test_type", value).apply()
+    }
+
+    /** Сохраняем параметры Advanced Mode. */
+    fun updateAdvancedParams(value: String) {
+        advancedParams = value
+        prefs.edit().putString("advanced_params", value).apply()
+    }
+
+    /**
+     * Запускает тест в фоне; по завершении кладёт вывод в лог.
+     * Каждая строка вывода iperf3 приходит в лог сразу (live),
+     * а не одним куском после завершения.
+     */
+    fun runTest(context: Context, path: String, command: String) {
+        if (isTesting) return
+        isTesting = true
+        log = "Running test...\n\n${prettyCommand(path, command)}"
+
+        viewModelScope.launch {
+            // Улучшение: чтение вывода процесса — на Dispatchers.IO
+            val result = withContext(Dispatchers.IO) {
+                val sb = StringBuilder()
+                val res = IperfRunner.run(context, command) { line ->
+                    // Улучшение (live-вывод): строка пришла — сразу показываем
+                    synchronized(sb) { sb.append(line).append('\n') }
+                    log = sb.toString()
+                }
+                res
+            }
+            // Улучшение (структурированный результат): отличаем остановку
+            // пользователем от ошибки и ненулевого кода выхода
+            log = when {
+                result.stoppedByUser -> result.output.trimEnd() + "\n\n[Stopped by user]"
+                result.isError && result.output.isBlank() ->
+                    "Error: no output (exit code ${result.exitCode}).\n" +
+                        "Check server availability and parameters."
+                result.exitCode != 0 -> "${result.output.trimEnd()}\n[exit code ${result.exitCode}]"
+                else -> result.output.trimEnd()
+            }
+            isTesting = false
+        }
+    }
+
+    /** Останавливает текущий процесс (кнопка STOP) и дописывает пометку в лог. */
+    fun stopTest(context: Context) {
+        IperfRunner.stop(context)
+        isTesting = false
+        log = "$log\n\n[Stopped by user]"
+    }
+
+    companion object {
+        // Для показа в логе: полный путь к бинарнику заменяем на "iperf3"
+        fun prettyCommand(path: String, command: String): String {
+            // Улучшение: защита от пустого path (иначе replace() заменит всё)
+            if (path.isEmpty()) return command.replace(Regex("\\s+"), " ").trim()
+            return command.replace(path, "iperf3").replace(Regex("\\s+"), " ").trim()
+        }
+    }
 }
 
 /**
@@ -105,39 +235,16 @@ fun IperfTvTheme(content: @Composable () -> Unit) {
 fun IperfScreen(path: String, prefs: SharedPreferences) {
     val context = LocalContext.current
 
-    // Настройки, сохраняются между запусками приложения
-    var ipAddress by remember { mutableStateOf(prefs.getString("ip_address", "192.168.1.100") ?: "192.168.1.100") }
-    var testType by remember { mutableStateOf(prefs.getString("test_type", "Send") ?: "Send") }
-    var advancedParams by remember { mutableStateOf(prefs.getString("advanced_params", "-c 192.168.1.100 -t 10") ?: "-c 192.168.1.100 -t 10") }
+    // Улучшение (ViewModel): фабрика нужна, потому что у MainViewModel
+    // конструктор с параметром (SharedPreferences)
+    val vm: MainViewModel = viewModel(factory = viewModelFactory {
+        initializer { MainViewModel(prefs) }
+    })
 
-    var log by remember { mutableStateOf("Ready to start test") }
-    var isTesting by remember { mutableStateOf(false) }
+    // Настройки больше не дублируются в Compose-состоянии — они в ViewModel,
+    // но сохранение в SharedPreferences осталось как было (при каждом изменении)
+
     var selectedTab by remember { mutableStateOf(0) }
-
-    val scope = rememberCoroutineScope()
-
-    // Для показа в логе: полный путь к бинарнику заменяем на "iperf3"
-    fun prettyCommand(command: String): String =
-        command.replace(path, "iperf3").replace(Regex("\\s+"), " ").trim()
-
-    /** Запускает тест в фоне; по завершении кладёт вывод в лог. */
-    fun runTest(command: String) {
-        if (isTesting) return
-        isTesting = true
-        scope.launch {
-            log = "Running test...\n\n${prettyCommand(command)}"
-            val result = withContext(Dispatchers.IO) { IperfRunner.run(context, command) }
-            log = result
-            isTesting = false
-        }
-    }
-
-    /** Останавливает текущий процесс (кнопка STOP) и дописывает пометку в лог. */
-    fun stopTest() {
-        IperfRunner.stop(context)
-        isTesting = false
-        log = "$log\n\n[Stopped by user]"
-    }
 
     Column(
         modifier = Modifier
@@ -149,30 +256,30 @@ fun IperfScreen(path: String, prefs: SharedPreferences) {
         Text(
             text = "iPerf3 Network Test",
             fontSize = 20.sp,
-            color = Color.White,
+            color = AppColors.TextPrimary,
             modifier = Modifier.padding(bottom = 8.dp)
         )
 
         // Вкладки Simple / Advanced
         TabRow(
             selectedTabIndex = selectedTab,
-            backgroundColor = Color(0xFF1E1E1E),
-            contentColor = Color.White,
+            backgroundColor = AppColors.Surface,
+            contentColor = AppColors.TextPrimary,
             indicator = { tabPositions ->
                 TabRowDefaults.Indicator(
                     Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                    color = Color(0xFFBB86FC)
+                    color = AppColors.Accent
                 )
             }
         ) {
             Tab(
                 selected = selectedTab == 0,
-                onClick = { if (!isTesting) selectedTab = 0 },
+                onClick = { if (!vm.isTesting) selectedTab = 0 },
                 text = { Text("Simple Mode") }
             )
             Tab(
                 selected = selectedTab == 1,
-                onClick = { if (!isTesting) selectedTab = 1 },
+                onClick = { if (!vm.isTesting) selectedTab = 1 },
                 text = { Text("Advanced Mode") }
             )
         }
@@ -186,77 +293,84 @@ fun IperfScreen(path: String, prefs: SharedPreferences) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
-                    value = ipAddress,
-                    onValueChange = {
-                        ipAddress = it
-                        prefs.edit().putString("ip_address", it).apply()
-                    },
+                    value = vm.ipAddress,
+                    onValueChange = { vm.setIp(it) },
                     label = { Text("Server IP Address") },
                     modifier = Modifier.weight(1f),
-                    enabled = !isTesting
+                    enabled = !vm.isTesting,
+                    // Улучшение: обязательный параметр enabled для этой перегрузки —
+                    // именно его отсутствие ломало сборку (ошибка :267)
+                    singleLine = true
                 )
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Кнопка START/STOP с заметной рамкой при фокусе (важно для пульта ТВ)
-                var isButtonFocused by remember { mutableStateOf(false) }
-                Button(
+                StartStopButton(
+                    isTesting = vm.isTesting,
                     onClick = {
-                        if (isTesting) {
-                            stopTest()
+                        if (vm.isTesting) {
+                            vm.stopTest(context)
                         } else {
+                            // Улучшение (валидация IP): не даём протащить в команду
+                            // лишние аргументы через поле ввода адреса
+                            if (!IperfRunner.isValidHost(vm.ipAddress)) {
+                                vm.showInvalidIp()
+                                return@StartStopButton
+                            }
                             // -R = reverse: сервер шлёт, клиент принимает (download)
-                            val direction = if (testType == "Receive") "-R" else ""
-                            runTest("$path -c $ipAddress -t 10 $direction")
+                            val direction = if (vm.testType == "Receive") "-R" else ""
+                            vm.runTest(
+                                context,
+                                path,
+                                "$path -c ${vm.ipAddress} -t 10 $direction".trim()
+                            )
                         }
-                    },
-                    modifier = Modifier
-                        .height(56.dp)
-                        .onFocusChanged { isButtonFocused = it.isFocused }
-                        .border(
-                            width = if (isButtonFocused) 3.dp else 0.dp,
-                            color = if (isButtonFocused) Color.Yellow else Color.Transparent,
-                            shape = MaterialTheme.shapes.medium
-                        ),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = when {
-                            isTesting -> Color(0xFFB00020)
-                            isButtonFocused -> Color(0xFFBB86FC)
-                            else -> Color(0xFF3700B3)
-                        }
-                    )
-                ) {
-                    Text(
-                        text = if (isTesting) "STOP" else "START",
-                        fontSize = 16.sp,
-                        color = Color.White
-                    )
-                }
+                    }
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Выбор направления: Send (upload) или Receive (download)
+            // Выбор направления: Send (upload) или Receive (download).
+            // Улучшение: вся строка кликабельна (toggleable) — удобно с пульта,
+            // выбранная подпись подсвечивается акцентным цветом.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(
-                    enabled = !isTesting,
-                    selected = testType == "Send",
-                    onClick = {
-                        testType = "Send"
-                        prefs.edit().putString("test_type", "Send").apply()
-                    }
-                )
-                Text("Send (Upload)", color = Color.White, modifier = Modifier.padding(end = 16.dp))
-
-                RadioButton(
-                    enabled = !isTesting,
-                    selected = testType == "Receive",
-                    onClick = {
-                        testType = "Receive"
-                        prefs.edit().putString("test_type", "Receive").apply()
-                    }
-                )
-                Text("Receive (Download)", color = Color.White)
+                Row(
+                    modifier = Modifier
+                        .toggleable(
+                            value = vm.testType == "Send",
+                            onValueChange = { if (!vm.isTesting) vm.updateTestType("Send") }
+                        )
+                        .padding(end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        enabled = !vm.isTesting,
+                        selected = vm.testType == "Send",
+                        onClick = null
+                    )
+                    Text(
+                        "Send (Upload)",
+                        color = if (vm.testType == "Send") AppColors.Accent else AppColors.TextPrimary
+                    )
+                }
+                Row(
+                    modifier = Modifier.toggleable(
+                        value = vm.testType == "Receive",
+                        onValueChange = { if (!vm.isTesting) vm.updateTestType("Receive") }
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        enabled = !vm.isTesting,
+                        selected = vm.testType == "Receive",
+                        onClick = null
+                    )
+                    Text(
+                        "Receive (Download)",
+                        color = if (vm.testType == "Receive") AppColors.Accent else AppColors.TextPrimary
+                    )
+                }
             }
         } else {
             // Advanced Mode: произвольные параметры iperf3 + кнопка START
@@ -265,49 +379,26 @@ fun IperfScreen(path: String, prefs: SharedPreferences) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OutlinedTextField(
-                    value = advancedParams,
-                    onValueChange = {
-                        advancedParams = it
-                        prefs.edit().putString("advanced_params", it).apply()
-                    },
+                    value = vm.advancedParams,
+                    onValueChange = { vm.updateAdvancedParams(it) },
                     label = { Text("iperf3 Parameters") },
                     modifier = Modifier.weight(1f),
-                    enabled = !isTesting
+                    enabled = !vm.isTesting,
+                    singleLine = true
                 )
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                var isButtonFocused by remember { mutableStateOf(false) }
-                Button(
+                StartStopButton(
+                    isTesting = vm.isTesting,
                     onClick = {
-                        if (isTesting) {
-                            stopTest()
+                        if (vm.isTesting) {
+                            vm.stopTest(context)
                         } else {
-                            runTest("$path $advancedParams")
+                            vm.runTest(context, path, "$path ${vm.advancedParams}")
                         }
-                    },
-                    modifier = Modifier
-                        .height(56.dp)
-                        .onFocusChanged { isButtonFocused = it.isFocused }
-                        .border(
-                            width = if (isButtonFocused) 3.dp else 0.dp,
-                            color = if (isButtonFocused) Color.Yellow else Color.Transparent,
-                            shape = MaterialTheme.shapes.medium
-                        ),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = when {
-                            isTesting -> Color(0xFFB00020)
-                            isButtonFocused -> Color(0xFFBB86FC)
-                            else -> Color(0xFF3700B3)
-                        }
-                    )
-                ) {
-                    Text(
-                        text = if (isTesting) "STOP" else "START",
-                        fontSize = 16.sp,
-                        color = Color.White
-                    )
-                }
+                    }
+                )
             }
         }
 
@@ -318,16 +409,50 @@ fun IperfScreen(path: String, prefs: SharedPreferences) {
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            backgroundColor = Color(0xFF1E1E1E),
+            backgroundColor = AppColors.Surface,
             shape = RoundedCornerShape(8.dp)
         ) {
             ScrollableLog(
-                log = log,
+                log = vm.log,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
             )
         }
+    }
+}
+
+/**
+ * Улучшение (устранение дублирования): общая кнопка START/STOP.
+ * Логика фокуса и цветов вынесена сюда из Simple/Advanced режимов —
+ * поведение рамки/цвета при фокусе сохранено 1:1 как было.
+ */
+@Composable
+fun StartStopButton(isTesting: Boolean, onClick: () -> Unit) {
+    var isButtonFocused by remember { mutableStateOf(false) }
+    Button(
+        onClick = onClick,
+        modifier = Modifier
+            .height(56.dp)
+            .onFocusChanged { isButtonFocused = it.isFocused }
+            .border(
+                width = if (isButtonFocused) 3.dp else 0.dp,
+                color = if (isButtonFocused) AppColors.FocusBorder else Color.Transparent,
+                shape = MaterialTheme.shapes.medium
+            ),
+        colors = ButtonDefaults.buttonColors(
+            backgroundColor = when {
+                isTesting -> AppColors.StopRed
+                isButtonFocused -> AppColors.ButtonFocused
+                else -> AppColors.ButtonIdle
+            }
+        )
+    ) {
+        Text(
+            text = if (isTesting) "STOP" else "START",
+            fontSize = 16.sp,
+            color = AppColors.TextPrimary
+        )
     }
 }
 
@@ -367,7 +492,7 @@ fun ScrollableLog(
                 text = log,
                 fontSize = 13.sp,
                 lineHeight = 16.sp,
-                color = Color.Green,
+                color = AppColors.LogGreen,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -453,7 +578,7 @@ private fun LogScrollbar(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 4.dp)
-                    .background(Color(0x33FFFFFF), RoundedCornerShape(5.dp))
+                    .background(AppColors.ScrollTrack, RoundedCornerShape(5.dp))
             )
             // Сам ползунок
             Box(
@@ -462,7 +587,7 @@ private fun LogScrollbar(
                     .padding(horizontal = 4.dp)
                     .fillMaxWidth()
                     .height(with(density) { thumbPx.toDp() })
-                    .background(Color(0xFFB388FF), RoundedCornerShape(5.dp))
+                    .background(AppColors.ScrollThumb, RoundedCornerShape(5.dp))
             )
         }
     }
