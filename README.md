@@ -47,14 +47,14 @@ docker rm iperf-extract
 
 ## Подпись APK
 
-Release-сборка подписывается вашим собственным ключом. В репозитории ключей **нет**
-(они в `.gitignore`), поэтому перед сборкой их нужно положить на место.
+Release-сборка подписывается вашим собственным ключом. В репозитории ключей **нет**,
+поэтому перед сборкой их нужно положить на место.
 
 ### Что нужно
 
 | Файл | Где лежит | Назначение |
 |---|---|---|
-| `keystore.jks` | `keystore.jks` | Хранилище ключей (приватный ключ + сертификат) |
+| `keystore.jks` | `app/keystore.jks` | Хранилище ключей (приватный ключ + сертификат) |
 | `keystore.properties` | корень проекта (`keystore.properties`) | Пароли и алиас, которые Gradle читает при сборке |
 
 ### 1. Генерация keystore
@@ -168,8 +168,8 @@ adb install -r iperf-tv.apk
 ```
 ├── Dockerfile                 # многостадийная сборка: iperf3 + APK
 ├── build_iperf.sh             # кросс-компиляция iperf3 под Android ABI
-├── keystore.jks               # ключ подписи
 ├── keystore.properties        # пароли и алиас подписи
+├── gradle.properties
 ├── .dockerignore
 ├── .gitignore
 ├── gradlew, gradle/           # Gradle Wrapper
@@ -177,15 +177,16 @@ adb install -r iperf-tv.apk
 ├── build.gradle
 ├── README.md
 └── app/
+    ├── keystore.jks
     ├── build.gradle           # applicationId, signingConfig
     └── src/main/
         ├── AndroidManifest.xml
         ├── java/ru/vini37/iperftv/
-        │   ├── MainActivity.kt
-        │   └── IperfRunner.kt
+        │   ├── MainActivity.kt    # UI на Compose, логика экрана
+        │   └── IperfRunner.kt     # запуск бинарника, PID, остановка
         └── res/
-            ├── mipmap-*/ic_launcher.png
-            ├── mipmap-*/banner.png
+            ├── mipmap-*/ic_launcher.png   # иконки (48/72/96/144/192 px)
+            ├── mipmap-*/banner.png        # баннер Android TV
             └── values/
                 ├── strings.xml
                 └── themes.xml
