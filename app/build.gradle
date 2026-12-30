@@ -18,8 +18,8 @@ android {
         applicationId "ru.vini37.iperftv"
         minSdk 24
         targetSdk 34
-        versionCode 10202
-        versionName "1.0.2"
+        versionCode 11101
+        versionName "1.1.1"
     }
 
     // Конфигурация подписи
@@ -73,6 +73,10 @@ dependencies {
     implementation "androidx.compose.material:material:1.5.4"
     implementation "androidx.compose.ui:ui-tooling-preview:1.5.4"
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
+
+    // Улучшение (ViewModel): доступ к viewModel() из Compose-функций.
+    // Нужен обновлённому MainActivity.kt, где логика теста вынесена в MainViewModel.
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2'
 
     // TV specific
     implementation 'androidx.tv:tv-material:1.0.0-alpha10'
